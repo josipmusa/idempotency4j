@@ -114,6 +114,19 @@ class RedisIdempotencyStoreTest extends IdempotencyStoreContract {
     }
 
     @Test
+    void When_ConnectionClosed_Expect_MessageNamesOperationAndMaskedKey() {
+        StatefulRedisConnection<String, byte[]> closed = client.connect(RedisIdempotencyStore.CODEC);
+        IdempotencyStore closedStore = new RedisIdempotencyStore(closed);
+        closed.close();
+        IdempotencyContext context = contextFor("described-key");
+
+        assertThatThrownBy(() -> closedStore.tryAcquire(context))
+                .isInstanceOf(IdempotencyStoreUnavailableException.class)
+                .hasMessage("Failed to acquire " + context.identity())
+                .hasMessageNotContaining("described-key");
+    }
+
+    @Test
     void When_ScriptCacheFlushed_Expect_StoreRecovers() {
         IdempotencyStore s = store();
         acquire(s, contextFor("script-cache-key"));
@@ -430,8 +443,11 @@ class RedisIdempotencyStoreTest extends IdempotencyStoreContract {
                         .replicaAcknowledgement(RedisReplicaAcknowledgement.require(1, Duration.ofMillis(10)))
                         .build());
 
-        assertThatThrownBy(() -> s.tryAcquire(contextFor("no-replica")))
+        IdempotencyContext context = contextFor("no-replica");
+
+        assertThatThrownBy(() -> s.tryAcquire(context))
                 .isInstanceOf(IdempotencyDurabilityException.class)
+                .hasMessageContaining("mutation to acquire " + context.identity())
                 .hasMessageContaining("required replicas");
     }
 

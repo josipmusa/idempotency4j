@@ -368,7 +368,8 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         requireMillisecondDuration(ttl, "ttl");
         List<Object> reply = eval(
                 COMPLETE,
-                "complete " + identity,
+                "complete",
+                identity,
                 keysFor(identity),
                 arg(leaseId),
                 arg(ttl.toMillis()),
@@ -379,21 +380,16 @@ public class RedisIdempotencyStore implements IdempotencyStore {
                 arg(RECORD_OWNER),
                 arg(FORMAT_VERSION));
         requireOk(reply, identity, "complete");
-        awaitReplication("complete " + identity);
+        awaitReplication("complete", identity);
     }
 
     @Override
     public void release(IdempotencyIdentity identity, String leaseId) {
         Objects.requireNonNull(identity, "identity must not be null");
         List<Object> reply = eval(
-                RELEASE,
-                "release " + identity,
-                keysFor(identity),
-                arg(leaseId),
-                arg(RECORD_OWNER),
-                arg(FORMAT_VERSION));
+                RELEASE, "release", identity, keysFor(identity), arg(leaseId), arg(RECORD_OWNER), arg(FORMAT_VERSION));
         requireOk(reply, identity, "release");
-        awaitReplication("release " + identity);
+        awaitReplication("release", identity);
     }
 
     @Override
@@ -402,7 +398,8 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         requireMillisecondDuration(extension, "extension");
         List<Object> reply = eval(
                 EXTEND_LEASE,
-                "extend lock for " + identity,
+                "extend lock for",
+                identity,
                 keysFor(identity),
                 arg(leaseId),
                 arg(extension.toMillis()),
@@ -411,7 +408,7 @@ public class RedisIdempotencyStore implements IdempotencyStore {
                 arg(FORMAT_VERSION));
         String outcome = outcome(reply, identity, "extend lock");
         switch (outcome) {
-            case "OK" -> awaitReplication("extend lock for " + identity);
+            case "OK" -> awaitReplication("extend lock for", identity);
             case "NOOP" -> {
                 // noop
             }
@@ -433,11 +430,11 @@ public class RedisIdempotencyStore implements IdempotencyStore {
                 if (!cursor.getKeys().isEmpty()) {
                     String[] keys = cursor.getKeys().toArray(String[]::new);
                     List<Object> reply =
-                            eval(PURGE, "purge expired records", keys, arg(RECORD_OWNER), arg(FORMAT_VERSION));
+                            eval(PURGE, "purge expired records", null, keys, arg(RECORD_OWNER), arg(FORMAT_VERSION));
                     long deleted = number(reply, 0, "purge expired records");
                     total += deleted;
                     if (deleted > 0) {
-                        awaitReplication("replicate purged records");
+                        awaitReplication("replicate purged records", null);
                     }
                 }
                 purgeCursor = cursor.isFinished() ? "0" : cursor.getCursor();
@@ -457,7 +454,8 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         IdempotencyIdentity identity = context.identity();
         List<Object> reply = eval(
                 ACQUIRE,
-                "acquire " + identity,
+                "acquire",
+                identity,
                 keysFor(identity),
                 arg(context.leaseDuration().toMillis()),
                 arg(context.ttl().toMillis()),
@@ -470,7 +468,7 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         String outcome = outcome(reply, identity, "acquire");
         return switch (outcome) {
             case "ACQUIRED" -> {
-                awaitReplication("acquire " + identity);
+                awaitReplication("acquire", identity);
                 yield BusyOr.resolved(AcquireResult.acquired(leaseId));
             }
             case "BUSY" -> BusyOr.busy(Duration.ofMillis(Long.parseLong(token(reply, 1, "acquire " + identity))));
@@ -521,11 +519,18 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         }
     }
 
-    private List<Object> eval(LuaScript script, String description, String[] keys, byte[]... args) {
+    /**
+     * Runs a script, naming the operation and the record in the exception if Redis fails.
+     *
+     * <p>The description is built only on failure: rendering an identity hashes its key, and
+     * this runs on every store call.
+     */
+    private List<Object> eval(
+            LuaScript script, String operation, IdempotencyIdentity identity, String[] keys, byte[]... args) {
         try {
             return evalCached(script, keys, args);
         } catch (RedisException e) {
-            throw new IdempotencyStoreUnavailableException("Failed to " + description, e);
+            throw new IdempotencyStoreUnavailableException("Failed to " + describe(operation, identity), e);
         }
     }
 
@@ -542,7 +547,7 @@ public class RedisIdempotencyStore implements IdempotencyStore {
         }
     }
 
-    private void awaitReplication(String description) {
+    private void awaitReplication(String operation, IdempotencyIdentity identity) {
         if (!replicaAcknowledgement.enabled()) {
             return;
         }
@@ -551,7 +556,8 @@ public class RedisIdempotencyStore implements IdempotencyStore {
                     replicaAcknowledgement.requiredReplicas(),
                     replicaAcknowledgement.timeout().toMillis());
             if (acknowledged < replicaAcknowledgement.requiredReplicas()) {
-                throw new IdempotencyDurabilityException("Redis accepted the mutation to " + description + ", but "
+                throw new IdempotencyDurabilityException("Redis accepted the mutation to "
+                        + describe(operation, identity) + ", but "
                         + acknowledged + " of " + replicaAcknowledgement.requiredReplicas()
                         + " required replicas acknowledged it");
             }
@@ -559,10 +565,14 @@ public class RedisIdempotencyStore implements IdempotencyStore {
             throw e;
         } catch (RedisException e) {
             throw new IdempotencyDurabilityException(
-                    "Redis accepted the mutation to " + description
+                    "Redis accepted the mutation to " + describe(operation, identity)
                             + ", but replica acknowledgement could not be confirmed",
                     e);
         }
+    }
+
+    private static String describe(String operation, IdempotencyIdentity identity) {
+        return identity == null ? operation : operation + " " + identity;
     }
 
     private long jitteredBackoffNanos(int busyAttempts) {
