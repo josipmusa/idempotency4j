@@ -53,7 +53,7 @@ jobs:
         run: scripts/release.sh notes "${GITHUB_REF_NAME#v}" > "${RUNNER_TEMP}/release-notes.md"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5
         with:
           body_path: ${{ runner.temp }}/release-notes.md
           generate_release_notes: true
